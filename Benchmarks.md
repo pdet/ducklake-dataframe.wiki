@@ -155,6 +155,7 @@ Compaction improves read throughput by **1.7×** after 20 rounds of deletes.
 
 ```
 python benchmarks/bench_catalog.py --snapshots 100 --rows 50000
+python benchmarks/bench_backends.py --rows 100000 --appends 50
 ```
 
 | Scenario | DuckLake | Iceberg | Speedup |
@@ -170,6 +171,37 @@ python benchmarks/bench_catalog.py --snapshots 100 --rows 50000
 - **Time travel**: DuckLake is **26× faster** at reading historical snapshots. DuckLake stores all snapshot metadata in SQLite with indexed lookups; Iceberg must traverse a chain of manifest files.
 - **Partition pruning**: DuckLake's catalog stores partition statistics directly, enabling fast pruning without reading manifests. 3.2× faster for a 1-of-20 partition filter.
 - **Catalog operations**: Listing tables and snapshots is 2–3× faster through direct SQLite queries vs. Iceberg's file-based catalog.
+
+---
+
+## 6. Catalog Backend Comparison — SQLite vs DuckDB
+
+**100,000 rows, 50 appends** — compares DuckLake performance when using SQLite vs DuckDB as the metadata catalog database. PostgreSQL requires a running server (use `--pg-dsn` to include it).
+
+```
+python benchmarks/bench_backends.py --rows 100000 --appends 50
+python benchmarks/bench_backends.py --pg-dsn "postgresql://user:pass@localhost/db"
+```
+
+| Scenario | SQLite | DuckDB | SQLite Speedup |
+|----------|--------|--------|----------------|
+| Cold Start | 0.255s (393K rows/s) | 0.432s (232K rows/s) | **1.7×** |
+| Sequential Writes (50) | 0.582s (172K rows/s) | 8.601s (12K rows/s) | **14.8×** |
+| Read After 50 Appends | 0.015s (6.5M rows/s) | 0.067s (1.5M rows/s) | **4.4×** |
+| Schema Evolution (30+30) | 0.323s (186 ops/s) | 5.738s (10 ops/s) | **17.8×** |
+| Scan + Filter | 0.008s (12.4M rows/s) | 0.048s (2.1M rows/s) | **5.9×** |
+| Snapshot History | 0.006s | 0.040s | **6.4×** |
+| Mixed Workload (20 cycles) | 0.373s (268K rows/s) | 4.299s (23K rows/s) | **11.5×** |
+
+### Key Takeaways
+
+- **SQLite is the fastest backend** across every scenario, from 1.7× to 17.8× faster than DuckDB.
+- **Sequential writes** show the largest gap (14.8×) because DuckDB's write-ahead log and MVCC add overhead per commit that SQLite's simpler transaction model avoids.
+- **Schema evolution** is 17.8× faster on SQLite — each DDL operation is a lightweight row insert vs. DuckDB's catalog table updates.
+- **Read performance** is 4.4× faster because SQLite's indexed B-tree lookups are faster for the small, metadata-heavy queries DuckLake needs.
+- **Recommendation**: Use SQLite for single-writer local workloads (the default). Use PostgreSQL for multi-writer or networked deployments where concurrent access is needed. DuckDB as a catalog backend is the slowest option.
+
+> **Note:** All DuckLake vs Iceberg comparisons in this document use the **SQLite backend** (the fastest option) to show DuckLake at its best.
 
 ---
 
@@ -213,6 +245,7 @@ python benchmarks/bench_streaming.py --batches 100 --batch-size 1000
 python benchmarks/bench_schema_evolution.py --evolutions 50 --rows 100000
 python benchmarks/bench_dml.py --rows 100000 --delete-rounds 20
 python benchmarks/bench_catalog.py --snapshots 100 --rows 50000
+python benchmarks/bench_backends.py --rows 100000 --appends 50
 
 # Save results for tracking
 python benchmarks/bench_streaming.py --output results.json
