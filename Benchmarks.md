@@ -209,6 +209,7 @@ python benchmarks/bench_backends.py --pg-dsn "postgresql://user:pass@localhost/d
 
 | Category | DuckLake Advantage | Notable Result |
 |----------|--------------------|----------------|
+| Catalog Backend (SQLite vs DuckDB) | 4–18× | SQLite is the fastest backend; 18× faster for schema DDL |
 | Streaming Ingestion | 6–29× | 29× faster scan after 100 small appends |
 | Schema Evolution DDL | 7–99× | 99× faster column rename |
 | DML (Merge/Upsert) | 11× | Atomic delete+insert vs read-modify-write |
