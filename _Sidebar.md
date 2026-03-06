@@ -6,6 +6,7 @@
 - [[Configuration]]
 - [[Examples]]
 - [[DuckDB Interop]]
+- [[Benchmarks]]
 
 ---
 
