@@ -67,6 +67,31 @@ Eager read — convenience wrapper around `scan_ducklake(...).collect()`.
 
 ---
 
+### `read_ducklake_changes`
+
+```python
+read_ducklake_changes(
+    path: str | Path,
+    table: str,
+    *,
+    schema: str = "main",
+    start_snapshot: int | None = None,
+    end_snapshot: int | None = None,
+    data_path: str | Path | None = None,
+) -> pl.DataFrame
+```
+
+Read change data capture (CDC) between two snapshots. Returns a DataFrame with all table columns plus `snapshot_id` and `change_type` (`"insert"` or `"delete"`).
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `start_snapshot` | `int \| None` | `None` | Start of range (exclusive). `None` = from beginning. |
+| `end_snapshot` | `int \| None` | `None` | End of range (inclusive). `None` = to latest. |
+
+**Returns:** `pl.DataFrame`
+
+---
+
 ## Writing
 
 ### `write_ducklake`
@@ -83,6 +108,10 @@ write_ducklake(
     data_inlining_row_limit: int = 0,
     author: str | None = None,
     commit_message: str | None = None,
+    max_retries: int = 3,
+    retry_wait_ms: float = 100,
+    retry_backoff: float = 2.0,
+    schema_evolution: str = "strict",
 ) -> None
 ```
 
@@ -99,6 +128,10 @@ Write a DataFrame to a DuckLake table.
 | `data_inlining_row_limit` | `int` | `0` | Max rows to inline in catalog (0 = disabled) |
 | `author` | `str \| None` | `None` | Author recorded in snapshot |
 | `commit_message` | `str \| None` | `None` | Commit message recorded in snapshot |
+| `max_retries` | `int` | `3` | Max OCC retries on `TransactionConflictError` |
+| `retry_wait_ms` | `float` | `100` | Initial wait between retries (ms) |
+| `retry_backoff` | `float` | `2.0` | Exponential backoff multiplier |
+| `schema_evolution` | `str` | `"strict"` | `"strict"` or `"merge"` (auto-add new columns) |
 
 ---
 
@@ -172,6 +205,8 @@ merge_ducklake(
     data_inlining_row_limit: int = 0,
     author: str | None = None,
     commit_message: str | None = None,
+    max_retries: int = 3,
+    retry_wait_ms: float = 100,
 ) -> tuple[int, int]
 ```
 
@@ -183,6 +218,8 @@ Merge (upsert) a source DataFrame into a target table. Implemented as delete + i
 | `on` | `str \| list[str]` | required | Join key column(s) |
 | `when_matched_update` | `dict \| bool \| None` | `None` | `None` = no update, `True` = replace with source, `dict` = specific column updates |
 | `when_not_matched_insert` | `bool` | `True` | Insert unmatched source rows |
+| `max_retries` | `int` | `3` | Max OCC retries |
+| `retry_wait_ms` | `float` | `100` | Initial wait between retries (ms) |
 
 **Returns:** `tuple[int, int]` — `(rows_updated, rows_inserted)`.
 
@@ -207,6 +244,36 @@ create_table_as_ducklake(
 Create a new table and insert data in a single snapshot (equivalent to `CREATE TABLE AS SELECT`). Schema is inferred from the DataFrame.
 
 **Raises:** `ValueError` if table already exists.
+
+---
+
+### `add_files_ducklake`
+
+```python
+add_files_ducklake(
+    path: str | Path,
+    table: str,
+    file_paths: list[str],
+    *,
+    schema: str = "main",
+    data_path: str | Path | None = None,
+    author: str | None = None,
+    commit_message: str | None = None,
+    max_retries: int = 3,
+    retry_wait_ms: float = 100,
+    retry_backoff: float = 2.0,
+) -> int
+```
+
+Register existing Parquet files into a DuckLake table without copying. Schema validation is performed against the table's column definitions.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `file_paths` | `list[str]` | required | Paths to Parquet files to register |
+
+**Returns:** `int` — the new snapshot ID.
+
+**Raises:** `ValueError` if the table does not exist or schemas do not match.
 
 ---
 
@@ -291,6 +358,26 @@ Rename a column. Creates a `ducklake_name_mapping` entry so old Parquet files ar
 
 ---
 
+### `alter_ducklake_set_type`
+
+```python
+alter_ducklake_set_type(
+    path: str | Path,
+    table: str,
+    col_name: str,
+    new_type: str,
+    *,
+    schema: str = "main",
+    data_path: str | Path | None = None,
+    author: str | None = None,
+    commit_message: str | None = None,
+) -> None
+```
+
+Change column type (DuckDB type string).
+
+---
+
 ### `alter_ducklake_set_partitioned_by`
 
 ```python
@@ -307,6 +394,43 @@ alter_ducklake_set_partitioned_by(
 ```
 
 Set identity-transform partitioning. Future inserts write one Parquet file per unique partition value combination using Hive-style directory layout.
+
+---
+
+### `alter_ducklake_set_sort_keys`
+
+```python
+alter_ducklake_set_sort_keys(
+    path: str | Path,
+    table: str,
+    sort_keys: list[str | tuple],
+    *,
+    schema: str = "main",
+    data_path: str | Path | None = None,
+    author: str | None = None,
+    commit_message: str | None = None,
+) -> None
+```
+
+Set sort keys for a table. Keys can be `"col"`, `("col", "DESC")`, or `("col", "ASC", "NULLS_FIRST")`.
+
+---
+
+### `alter_ducklake_reset_sort_keys`
+
+```python
+alter_ducklake_reset_sort_keys(
+    path: str | Path,
+    table: str,
+    *,
+    schema: str = "main",
+    data_path: str | Path | None = None,
+    author: str | None = None,
+    commit_message: str | None = None,
+) -> None
+```
+
+Remove sort keys from a table.
 
 ---
 
@@ -417,6 +541,19 @@ drop_ducklake_view(
 
 ---
 
+### Tags
+
+```python
+set_ducklake_table_tag(path, table, key, value, *, schema="main", ...)
+set_ducklake_column_tag(path, table, col, key, value, *, schema="main", ...)
+delete_ducklake_table_tag(path, table, key, *, schema="main", ...)
+delete_ducklake_column_tag(path, table, col, key, *, schema="main", ...)
+```
+
+Set or remove key-value metadata tags on tables and columns. Interoperable with DuckDB's `COMMENT ON`.
+
+---
+
 ## Maintenance
 
 ### `expire_snapshots`
@@ -462,6 +599,101 @@ Delete orphaned `.parquet` files not referenced by any `ducklake_data_file` or `
 
 ---
 
+### `rewrite_data_files_ducklake`
+
+```python
+rewrite_data_files_ducklake(
+    path: str | Path,
+    table: str,
+    *,
+    schema: str = "main",
+    data_path: str | Path | None = None,
+    author: str | None = None,
+    commit_message: str | None = None,
+    max_retries: int = 3,
+    retry_wait_ms: float = 100,
+    retry_backoff: float = 2.0,
+) -> int
+```
+
+Compact data files — reads all data files for a table, applies any pending position-delete files, and writes a single new Parquet file. Returns the new snapshot ID, or -1 if no compaction was needed.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `max_retries` | `int` | `3` | Max OCC retries on conflict |
+| `retry_wait_ms` | `float` | `100` | Initial wait between retries (ms) |
+| `retry_backoff` | `float` | `2.0` | Exponential backoff multiplier |
+
+**Returns:** `int` — new snapshot ID, or -1 if no compaction needed.
+
+---
+
+## Optimistic Concurrency Control (OCC)
+
+All write operations use optimistic concurrency control. When a transaction commits, it validates against the latest catalog state and raises `TransactionConflictError` if a conflict is detected.
+
+### Parameters
+
+The core writer (`DuckLakeCatalogWriter`) accepts these OCC parameters:
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `max_retries` | `3` | Maximum number of transaction-level retries on conflict |
+| `retry_wait_ms` | `100` | Initial wait between retries (milliseconds) |
+| `retry_backoff` | `2.0` | Exponential backoff multiplier for retry wait |
+| `max_snapshot_retries` | `5` | Max retries on duplicate snapshot ID (INSERT race) |
+| `snapshot_retry_wait_ms` | `50` | Wait between snapshot-level retries (milliseconds) |
+
+### Usage
+
+```python
+from ducklake_polars import write_ducklake
+from ducklake_core._writer import TransactionConflictError
+
+# Automatic retry (default)
+write_ducklake(df, "catalog.ducklake", "users", mode="append",
+    max_retries=5, retry_wait_ms=200)
+
+# Manual handling
+try:
+    write_ducklake(df, "catalog.ducklake", "users", mode="append", max_retries=0)
+except TransactionConflictError as e:
+    print(f"Conflict: {e}")
+```
+
+---
+
+## Streaming: `DuckLakeStreamWriter`
+
+```python
+class DuckLakeStreamWriter:
+    def __init__(
+        self,
+        path: str | Path,
+        table: str,
+        *,
+        schema: str = "main",
+        data_path: str | Path | None = None,
+        flush_threshold: int = 10_000,
+        compact_on_close: bool = True,
+        schema_evolution: str = "strict",
+    ): ...
+```
+
+Buffered streaming writer for micro-batch ingestion. Accumulates rows and auto-flushes when the buffer exceeds `flush_threshold` rows. Compacts on close if `compact_on_close=True`.
+
+| Method | Description |
+|--------|-------------|
+| `.append(df)` | Add DataFrame to buffer; auto-flushes at threshold |
+| `.flush()` | Write buffered data to DuckLake |
+| `.close()` | Flush + optional compaction |
+| `.total_rows` | Total rows written (flushed + buffered) |
+| `.flush_count` | Number of flushes performed |
+
+Can be used as a context manager.
+
+---
+
 ## Catalog Inspection: `DuckLakeCatalog`
 
 ```python
@@ -503,6 +735,18 @@ Catalog key-value options. Columns: `key` (String), `value` (String).
 
 Backend type and data path. Columns: `key` (String), `value` (String).
 
+### `table_tags(table)`
+
+Table-level tags. Columns: `key` (String), `value` (String).
+
+### `column_tags(table, column)`
+
+Column-level tags.
+
+### `sort_keys(table)`
+
+Active sort keys with direction and null ordering.
+
 ### `table_insertions(table, *, start_version, end_version, schema)`
 
 Rows inserted between two snapshot versions. Returns DataFrame with `snapshot_id` column plus all table columns.
@@ -514,3 +758,21 @@ Rows deleted between two snapshot versions.
 ### `table_changes(table, *, start_version, end_version, schema)`
 
 Combined insertions and deletions with a `change_type` column (`"insert"` or `"delete"`).
+
+---
+
+## Standalone Catalog Functions
+
+These functions provide catalog inspection without the `DuckLakeCatalog` class:
+
+```python
+from ducklake_polars import list_schemas, list_tables, list_views, list_snapshots, catalog_info, get_view, table_info
+
+list_schemas("catalog.ducklake")
+list_tables("catalog.ducklake", schema="main")
+list_views("catalog.ducklake")
+list_snapshots("catalog.ducklake", limit=20)
+catalog_info("catalog.ducklake")
+get_view("catalog.ducklake", "my_view")
+table_info("catalog.ducklake", "users")
+```

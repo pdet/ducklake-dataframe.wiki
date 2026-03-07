@@ -186,3 +186,47 @@ Key notes:
 - `HUGEINT`/`UHUGEINT` are written as Float64 by DuckDB (precision loss)
 - `MAP(K,V)` → `List(Struct(key, value))` due to Polars Parquet reader behavior
 - Compound types (LIST, STRUCT, MAP) use parent-child column hierarchy in the catalog
+
+## Optimistic Concurrency Control
+
+Write operations use OCC to safely handle concurrent writers. Configurable per-operation:
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `max_retries` | `3` | Max transaction-level retries on conflict |
+| `retry_wait_ms` | `100` | Initial wait between retries (ms) |
+| `retry_backoff` | `2.0` | Exponential backoff multiplier |
+| `max_snapshot_retries` | `5` | Max retries on duplicate snapshot ID |
+| `snapshot_retry_wait_ms` | `50` | Wait between snapshot-level retries (ms) |
+
+```python
+write_ducklake(df, "catalog.ducklake", "users", mode="append",
+    max_retries=5, retry_wait_ms=200, retry_backoff=2.0)
+```
+
+On conflict, `TransactionConflictError` is raised (from `ducklake_core._writer`).
+
+## Schema Evolution on Write
+
+When appending data with new columns:
+
+```python
+write_ducklake(df, "catalog.ducklake", "users", mode="append",
+    schema_evolution="merge")  # auto-add new columns (existing rows get NULL)
+```
+
+Modes:
+- `"strict"` (default): fail if DataFrame schema doesn't match table
+- `"merge"`: auto-add new columns from the DataFrame to the table
+
+## Data File Compaction
+
+After many small writes, compact data files:
+
+```python
+from ducklake_polars import rewrite_data_files_ducklake
+
+new_snap_id = rewrite_data_files_ducklake("catalog.ducklake", "events")
+```
+
+This reads all data files, applies pending position-delete files, and writes a single new Parquet file.
