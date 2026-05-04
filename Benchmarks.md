@@ -1,5 +1,7 @@
 # Benchmarks
 
+> 📖 Benchmark methodology and quick numbers also appear in the project [`README.md`](https://github.com/pdet/ducklake-dataframe/blob/main/README.md). For per-wrapper feature parity vs DuckDB-DuckLake see [[Compatibility]] / [`docs/compatibility.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/compatibility.md).
+
 Performance benchmarks for ducklake-dataframe, measured on an ARM64 server (4 cores, 7.6 GiB RAM). Results collected on March 6, 2026 using Polars 1.38.1, PyArrow 23.0.1, DuckDB 1.4.4, and PyIceberg 0.11.1.
 
 All benchmarks use temporary directories and clean up after themselves. Use `--output results.json` on any benchmark to save structured results for tracking over time.
@@ -218,4 +220,4 @@ python benchmarks/bench_catalog.py --snapshots 100 --rows 50000
 python benchmarks/bench_streaming.py --output results.json
 ```
 
-See [benchmarks/README.md](https://github.com/pdet/ducklake-polars/blob/main/benchmarks/README.md) for full documentation.
+See [benchmarks/README.md](https://github.com/pdet/ducklake-dataframe/blob/main/benchmarks/README.md) for full documentation.

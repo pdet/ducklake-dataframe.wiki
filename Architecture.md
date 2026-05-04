@@ -1,20 +1,41 @@
 # Architecture
 
+> 📖 The architecture overview also appears in [`docs/index.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/index.md). For per-wrapper feature gaps see [[Compatibility]] / [`docs/compatibility.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/compatibility.md).
+
 ## Module Map
 
 ```
-src/ducklake_polars/
-├── __init__.py        Public API — all 20+ functions and DuckLakeCatalog class
-├── _backend.py        Backend adapters (SQLite, PostgreSQL)
-├── _catalog.py        Metadata reader — snapshots, tables, columns, files, stats
-├── _catalog_api.py    DuckLakeCatalog inspection class (change data feed, etc.)
-├── _dataset.py        Polars PythonDatasetProvider — bridges DuckLake → Polars
-├── _schema.py         Type mapping: DuckDB ↔ Polars (bidirectional)
-├── _stats.py          Column statistics for file pruning
-└── _writer.py         Catalog writer — tables, data, DDL, views, maintenance
+src/
+├── ducklake_core/             Shared engine — Arrow-based internals (no engine dependency)
+│   ├── _backend.py            Backend adapters (SQLite, PostgreSQL)
+│   ├── _bootstrap.py          Bootstraps a fresh v1.0 catalog (no DuckDB needed)
+│   ├── _catalog.py            Metadata reader — snapshots, tables, columns, files, stats
+│   ├── _catalog_api.py        DuckLakeCatalog inspection class (returns pa.Table)
+│   ├── _migration.py          v0.3 / v0.4 → v1.0 in-place migration
+│   ├── _schema.py             DuckDB type ↔ Arrow type mapping
+│   ├── _storage.py            fsspec-backed local + cloud object storage
+│   ├── _union.py              UNION-type detection / UnsupportedUnionTypeError
+│   └── _writer.py             Catalog writer — DDL, DML, OCC, maintenance
+├── ducklake_polars/           Polars wrapper
+│   ├── __init__.py            Public API (50+ symbols incl. DuckLakeStreamWriter, scan_ducklake_changes)
+│   ├── _catalog_api.py        DuckLakeCatalog returning pl.DataFrame
+│   ├── _dataset.py            PythonDatasetProvider — lazy scan_parquet bridge
+│   ├── _schema.py             DuckDB type → Polars type mapping
+│   ├── _stats.py              Column statistics for Polars file pruning
+│   └── _writer.py             Polars-specific write helpers
+├── ducklake_pandas/           Pandas wrapper
+│   ├── __init__.py            Public API (read/write/DDL/DML/streaming, eager only)
+│   ├── _catalog_api.py        DuckLakeCatalog returning pd.DataFrame
+│   └── _writer.py             Pandas-specific write helpers
+└── ducklake_pyspark/          PySpark wrapper
+    ├── __init__.py            Public API (~39 symbols; subset — see Compatibility)
+    ├── _ddl.py                DDL + maintenance + catalog read helpers
+    └── _writer.py             PySpark ↔ Arrow conversion
 ```
 
 ## Data Flow
+
+The diagrams below describe the Polars read/write paths because Polars is the most fully-featured wrapper. The Pandas wrapper has the same shape but is eager (no `PythonDatasetProvider` integration); the PySpark wrapper hands off to Spark's native Parquet reader after resolving the file list and applying delete files via the shared `ducklake_core` catalog reader.
 
 ### Read Path
 
@@ -97,7 +118,7 @@ The `_backend.py` module provides a unified interface for both backends:
 
 ## DuckLake Metadata Schema
 
-The catalog database (SQLite or PostgreSQL) contains these tables, all created by DuckDB's DuckLake extension during catalog initialization:
+The catalog database (SQLite or PostgreSQL) contains these tables. They are bootstrapped by `ducklake_core/_bootstrap.py` on the first write to a fresh catalog, and are byte-compatible with the schema DuckDB's DuckLake extension creates — either tool can initialise the catalog (see [[DuckDB Interop]]).
 
 ### Core Tables
 
@@ -109,7 +130,7 @@ The catalog database (SQLite or PostgreSQL) contains these tables, all created b
 | `ducklake_schema` | Schema registry — `schema_id`, `schema_name`, `begin/end_snapshot` |
 | `ducklake_column` | Column definitions — `column_id`, `column_name`, `column_type`, `parent_column` |
 | `ducklake_column_history` | Column lifecycle — `begin/end_snapshot` per column, tracks ADD/DROP/RENAME |
-| `ducklake_column_mapping` | Column mapping type — `map_by_name` (key for pyarrow-free operation) |
+| `ducklake_column_mapping` | Column mapping type — fixed to `map_by_name` (no field-id-based mapping) |
 
 ### Data Files
 
@@ -162,27 +183,28 @@ The core of the read path is `DuckLakeDataset` in `_dataset.py`, which implement
 
 ## Column Mapping: `map_by_name`
 
-DuckLake supports multiple column mapping strategies. ducklake-polars uses `map_by_name` exclusively, which means:
+DuckLake supports multiple column mapping strategies. ducklake-dataframe uses `map_by_name` exclusively:
 
-- Parquet files are matched to catalog columns **by column name** (not by field_id)
-- This eliminates the need for pyarrow (which would be needed to write Parquet with custom field_id metadata)
-- Polars' native `write_parquet()` works directly
-- Column renames are tracked in `ducklake_name_mapping` — when reading old files, the dataset knows to look for the old column name
+- Parquet files are matched to catalog columns **by column name** (not by field_id).
+- Each engine's native Parquet writer (Polars / PyArrow / Spark) can be used without rewriting field-id metadata.
+- Column renames are tracked in `ducklake_name_mapping` — when reading old files, the dataset knows to look for the old column name.
 
-This is set via `ducklake_column_mapping` with `mapping_type = 'map_by_name'` in the catalog.
+This is set via `ducklake_column_mapping` with `mapping_type = 'map_by_name'` in the catalog. DuckDB-DuckLake's field-id-based mapping is not implemented in the dataframe wrappers — see [[Compatibility]].
 
 ## Schema Evolution
 
 Schema evolution is tracked through the `ducklake_column_history` table:
 
-- **ADD COLUMN**: New `column_id` with `begin_snapshot = current`. Old Parquet files don't have this column — Polars fills with `null`.
+- **ADD COLUMN**: New `column_id` with `begin_snapshot = current`. Old Parquet files don't have this column — readers fill with `null` (or the specified `default=`).
 - **DROP COLUMN**: `end_snapshot` set on the column history entry. Column is excluded from schema at newer snapshots.
 - **RENAME COLUMN**: Old column history entry gets `end_snapshot`, new entry created with new name but same `column_id`. A `ducklake_name_mapping` entry records old→new for reading old Parquet files.
+- **SET TYPE**: Tracked in `ducklake_column_history`; old files keep their original Parquet type and the reader casts to the new type on the fly.
 
 ## Constraints
 
-- Catalog must be initialized by DuckDB first (ducklake-polars doesn't create the metadata tables)
-- Only identity-transform partitioning is supported (no year/month/day/bucket transforms)
-- `map_by_name` column mapping only (no field_id-based mapping)
-- No concurrent write safety (single-writer assumption)
-- PostgreSQL catalogs require `psycopg2` (not `asyncpg` or other drivers)
+- New catalogs are bootstrapped by `ducklake_core` itself at format **v1.0** — no DuckDB runtime is required for catalog creation. v0.3 / v0.4 catalogs can be migrated via `migrate_catalog(path)`.
+- Partition transforms supported: `identity`, `year`, `month`, `day`, `hour`. DuckDB-DuckLake's `bucket(N, col)` and `truncate(N, col)` are **not** supported — see [[Compatibility]].
+- `map_by_name` column mapping only (no field_id-based mapping).
+- Concurrent writes are coordinated via OCC with retry (`max_retries=`, `retry_wait_ms=`, `retry_backoff=` on every write entry point) — SQLite serialises writers via filesystem locking + WAL; PostgreSQL relies on MVCC.
+- PostgreSQL catalogs require `psycopg2` (not `asyncpg` or other drivers).
+- Multi-statement / multi-table transactions are not exposed — every public function commits its own snapshot.

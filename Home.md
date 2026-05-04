@@ -6,16 +6,19 @@ Reads and writes DuckLake metadata directly from SQLite or PostgreSQL (no DuckDB
 
 > ⚠️ **This project is a proof of concept.** It was written by [Claude Code](https://docs.anthropic.com/en/docs/build-with-claude/claude-code/overview) (Anthropic's AI coding agent). It is not intended for production use.
 
+> 📖 **Canonical docs:** the authoritative reference lives in the repo's [`docs/`](https://github.com/pdet/ducklake-dataframe/tree/main/docs) directory (also published via mkdocs). The wiki is a companion with longer-form examples and per-engine narrative — when in doubt, the docs are the source of truth.
+
 ## Quick Links
 
-| Page | Description |
-|------|-------------|
-| [[Architecture]] | Module structure, data flow, metadata schema |
-| [[API Reference]] | Complete function signatures and parameters |
-| [[Configuration]] | Backends, inlining, partitioning, catalog options |
-| [[Examples]] | Code examples for every feature |
-| [[DuckDB Interop]] | Cross-tool patterns, column mapping, interop matrix |
-| [[PySpark]] | PySpark integration — 35 functions, usage examples |
+| Page | Description | Canonical doc |
+|------|-------------|---------------|
+| [[Architecture]] | Module structure, data flow, metadata schema | — |
+| [[API Reference]] | Quick function index for `ducklake_polars` | [`docs/api.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/api.md) |
+| [[Configuration]] | Backends, inlining, partitioning, catalog options | [`docs/backends.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/backends.md), [`docs/object-storage.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/object-storage.md), [`docs/concurrency.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/concurrency.md) |
+| [[Examples]] | Code examples for every feature | [`docs/index.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/index.md), [`docs/time-travel.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/time-travel.md) |
+| [[DuckDB Interop]] | Cross-tool patterns, column mapping | [`docs/backends.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/backends.md) |
+| [[PySpark]] | PySpark integration walk-through | [`docs/api.md` → `ducklake_pyspark`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/api.md#ducklake_pyspark) |
+| [[Compatibility]] | Per-wrapper gap matrix vs DuckDB-DuckLake | [`docs/compatibility.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/compatibility.md) |
 
 ## Installation
 
@@ -124,8 +127,18 @@ catalog.table_changes("users", start_version=1, end_version=5)
 - `expire_snapshots` — metadata cleanup
 - `vacuum_ducklake` — orphaned Parquet file deletion
 - `rewrite_data_files_ducklake` — compact data files and apply pending deletes
+- `merge_adjacent_files_ducklake` — lightweight compaction (v1.0+; Polars / Pandas only)
+- `cleanup_old_files_ducklake` — drain the deletion queue from compaction
+- `delete_orphaned_files_ducklake` — filesystem scan for unreferenced files
+- `migrate_catalog` — bring a v0.3 / v0.4 catalog up to v1.0 in place
+- `set_ducklake_option`, `create_ducklake_macro`, `drop_ducklake_macro` — v1.0 catalog options & macros (Polars / Pandas only)
+- `DuckLakeStreamWriter` — buffered micro-batch ingestion (Polars / Pandas only)
 
 ### Backends
 - SQLite (zero-dependency, via Python stdlib)
 - PostgreSQL (via psycopg2)
-- Full DuckDB interoperability (catalog formats v0.3 and v0.4)
+- Full DuckDB interoperability — new catalogs default to format **v1.0**; **v0.3** / **v0.4** catalogs are read-compatible and can be migrated in place via `migrate_catalog(path)`
+
+## Compatibility with DuckDB-DuckLake
+
+ducklake-dataframe is a **subset** of DuckDB's native DuckLake extension — see [[Compatibility]] (or [`docs/compatibility.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/compatibility.md)) for the per-wrapper gap matrix. Notable engine-wide gaps: encrypted Parquet, `bucket()` / `truncate()` partition transforms, expression sort keys, multi-statement transactions, and `flush_inlined_data` / `CHECKPOINT` bundled maintenance.

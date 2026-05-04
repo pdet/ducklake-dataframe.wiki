@@ -1,14 +1,8 @@
 # Examples
 
-All examples assume the catalog has been initialized by DuckDB:
+> 📖 Tutorial-style examples also live in [`docs/index.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/index.md) and [`docs/time-travel.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/time-travel.md). For full per-function signatures see [`docs/api.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/api.md).
 
-```python
-import duckdb
-con = duckdb.connect()
-con.execute("INSTALL ducklake; LOAD ducklake")
-con.execute("ATTACH 'ducklake:sqlite:catalog.ducklake' AS lake (DATA_PATH 'data/')")
-con.close()
-```
+Examples below use Polars; the Pandas and PySpark wrappers expose the same surface (with the per-engine differences listed in [`docs/api.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/api.md) and [[Compatibility]]). The catalog file is bootstrapped automatically on the first write — no DuckDB initialization step needed. To bootstrap with DuckDB instead, see [[DuckDB Interop]].
 
 ---
 
@@ -367,7 +361,7 @@ create_ducklake_view(
 drop_ducklake_view("catalog.ducklake", "active_users")
 ```
 
-> **Note:** Views are metadata-only in DuckLake. ducklake-polars creates/drops view definitions; querying views requires DuckDB.
+> **Note:** Views are metadata-only in DuckLake. ducklake-dataframe creates/drops view definitions; querying views requires DuckDB (or any engine that can resolve view SQL against the underlying tables).
 
 ---
 

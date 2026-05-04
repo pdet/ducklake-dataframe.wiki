@@ -1,10 +1,12 @@
 # Configuration
 
+> 📖 **Canonical references:** [`docs/backends.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/backends.md) (catalog backends), [`docs/object-storage.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/object-storage.md) (S3 / GCS / Azure), [`docs/concurrency.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/concurrency.md) (OCC / retries). This wiki page is a one-stop summary; details and edge cases live in those docs.
+
 ## Backends
 
 ### SQLite (default)
 
-Zero-dependency — uses Python's built-in `sqlite3`.
+Zero-dependency — uses Python's built-in `sqlite3`. SQLite catalogs are auto-flipped to WAL mode on first write.
 
 ```python
 # File path (relative or absolute)
@@ -12,14 +14,17 @@ df = read_ducklake("catalog.ducklake", "users")
 df = read_ducklake("/path/to/catalog.db", "users")
 ```
 
-The catalog file must already exist and be initialized by DuckDB's DuckLake extension.
+If the file does not exist, `ducklake_core` bootstraps a fresh v1.0 catalog on the first write — DuckDB is **not** required for catalog initialization.
 
 ### PostgreSQL
 
 Requires the `postgres` extra:
 
 ```bash
-pip install ducklake-polars[postgres]
+pip install ducklake-dataframe[polars,postgres]
+# or with another engine
+pip install ducklake-dataframe[pandas,postgres]
+pip install ducklake-dataframe[pyspark,postgres]
 ```
 
 ```python
@@ -37,24 +42,21 @@ df = read_ducklake("host=localhost dbname=mydb user=admin", "users")
 
 ### Catalog Initialization
 
-**Important:** ducklake-polars cannot create the initial metadata schema. The catalog must be initialized by DuckDB first:
+ducklake-dataframe bootstraps a fresh **v1.0** catalog automatically on the first write — DuckDB is no longer required to create the metadata schema. You can also create a catalog by writing a DataFrame directly:
 
 ```python
-import duckdb
-
-con = duckdb.connect()
-con.execute("INSTALL ducklake; LOAD ducklake")
-
-# SQLite
-con.execute("ATTACH 'ducklake:sqlite:catalog.ducklake' AS lake (DATA_PATH 'data/')")
-
-# PostgreSQL
-con.execute("ATTACH 'ducklake:postgresql://user:pass@localhost/mydb' AS lake (DATA_PATH 'data/')")
-
-con.close()
+from ducklake_polars import write_ducklake
+write_ducklake(df, "catalog.ducklake", "users", mode="error")  # bootstraps the catalog if missing
 ```
 
-After initialization, ducklake-polars can read and write freely.
+If you have an older catalog (format v0.3 / v0.4 from a pre-v1.0 DuckDB-ducklake build), bring it up to v1.0 in place:
+
+```python
+from ducklake_polars import migrate_catalog  # also re-exported from ducklake_pandas / ducklake_pyspark
+new_version = migrate_catalog("legacy.ducklake")  # idempotent
+```
+
+The catalog is also fully interoperable with DuckDB — see [[DuckDB Interop]] for the bidirectional patterns.
 
 ## Data Path
 
@@ -83,10 +85,12 @@ write_ducklake(df, "catalog.ducklake", "users", mode="append", data_inlining_row
 ```
 
 **How it works:**
-1. If `len(df) <= data_inlining_row_limit`, rows are inserted into a `ducklake_inlined_data_{table_id}_{schema_version}` table in the catalog database
-2. Each inlined row gets a `row_id`, `begin_snapshot`, and `end_snapshot`
-3. When the total inlined rows exceed the limit on a subsequent insert, all inlined data is flushed to a Parquet file
-4. Deletes on inlined data set `end_snapshot` instead of creating position-delete files
+1. If `len(df) <= data_inlining_row_limit`, rows are inserted into a `ducklake_inlined_data_{table_id}_{schema_version}` table in the catalog database.
+2. Each inlined row gets a `row_id`, `begin_snapshot`, and `end_snapshot`.
+3. Reads transparently union inlined rows with Parquet data files.
+4. Deletes on inlined data set `end_snapshot` instead of creating position-delete files.
+
+**Flushing:** ducklake-dataframe does **not** auto-flush inlined data to Parquet when the row count crosses the threshold — flushing happens on `mode="overwrite"` writes. DuckDB-DuckLake's `flush_inlined_data` / `CHECKPOINT` bundled maintenance is not yet exposed; see [[Compatibility]].
 
 **When to use inlining:**
 - Frequent small inserts (< 100 rows)
@@ -97,12 +101,19 @@ write_ducklake(df, "catalog.ducklake", "users", mode="append", data_inlining_row
 
 ## Partitioning
 
-Set identity-transform partitioning on a table:
+Set partitioning on a table — pass either a list of column names (each gets the `identity` transform) or a list of `(column, transform)` tuples:
 
 ```python
 from ducklake_polars import alter_ducklake_set_partitioned_by
 
+# Identity transforms on each column
 alter_ducklake_set_partitioned_by("catalog.ducklake", "events", ["region", "date"])
+
+# Mixed transforms — year/month/day/hour require a date or timestamp column
+alter_ducklake_set_partitioned_by(
+    "catalog.ducklake", "events",
+    [("region", "identity"), ("ts", "month")],
+)
 ```
 
 After partitioning is set, inserts automatically write one Parquet file per unique combination of partition values using Hive-style directory layout:
@@ -119,9 +130,8 @@ data/
 **Partition pruning:** When reading, if your predicate filters on partition columns, files for non-matching partitions are skipped entirely.
 
 **Limitations:**
-- Only identity-transform partitions (no year/month/day/bucket transforms)
-- Partition columns must already exist in the table
-- Cannot unset partitioning once set
+- Supported transforms: `identity`, `year`, `month`, `day`, `hour`. DuckDB-DuckLake's `bucket(N, col)` and `truncate(N, col)` are **not** supported — see [[Compatibility]].
+- Partition columns must already exist in the table.
 
 ## Commit Metadata
 
@@ -176,16 +186,29 @@ deleted_count = vacuum_ducklake("catalog.ducklake")
 
 Run `expire_snapshots` first, then `vacuum_ducklake` to reclaim disk space.
 
+### Compaction
+
+| Function | Polars | Pandas | PySpark | Notes |
+|---|:-:|:-:|:-:|---|
+| `rewrite_data_files_ducklake` | ✅ | ✅ | ✅ | Heavy: rewrites all of a table's data files and applies pending positional deletes. |
+| `merge_adjacent_files_ducklake` | ✅ | ✅ | ❌ | Lightweight (DuckLake v1.0+): merges already-adjacent small files within a partition. Schedules retired source files for deletion. |
+| `cleanup_old_files_ducklake` | ✅ | ✅ | ❌ | Drains the deletion queue populated by compaction (`older_than=` cutoff, defaults to *now*). |
+| `delete_orphaned_files_ducklake` | ✅ | ✅ | ❌ | Filesystem scan — supports `dry_run=True`. |
+
 ## Type Mapping
 
-See the [type mapping table in the README](https://github.com/pdet/ducklake-polars#supported-data-types) for the complete DuckDB ↔ Polars type correspondence.
+See the [type mapping table in the README](https://github.com/pdet/ducklake-dataframe#data-types) for the complete DuckDB ↔ Polars type correspondence.
 
 Key notes:
 - `TIMESTAMP_S` is stored as microseconds in Parquet by DuckDB
 - `UUID` and `JSON` are stored as `Binary` in Parquet
 - `HUGEINT`/`UHUGEINT` are written as Float64 by DuckDB (precision loss)
-- `MAP(K,V)` → `List(Struct(key, value))` due to Polars Parquet reader behavior
+- `MAP(K,V)` reads natively in Pandas / PySpark; **Polars** reads it as `List(Struct(key, value))` (Polars Parquet reader limitation)
+- `INTERVAL` is unreadable by the Polars Parquet reader; Pandas (via PyArrow) is fine
 - Compound types (LIST, STRUCT, MAP) use parent-child column hierarchy in the catalog
+- `UNION` typed columns are not supported — see `UnsupportedUnionTypeError`
+
+For the per-wrapper, per-feature gap matrix versus DuckDB-DuckLake see [[Compatibility]].
 
 ## Optimistic Concurrency Control
 
@@ -204,7 +227,7 @@ write_ducklake(df, "catalog.ducklake", "users", mode="append",
     max_retries=5, retry_wait_ms=200, retry_backoff=2.0)
 ```
 
-On conflict, `TransactionConflictError` is raised (from `ducklake_core._writer`).
+On conflict, `TransactionConflictError` is raised. It is re-exported from each engine wrapper (`from ducklake_polars import TransactionConflictError`, similarly for `ducklake_pandas` / `ducklake_pyspark`).
 
 ## Schema Evolution on Write
 
@@ -219,14 +242,14 @@ Modes:
 - `"strict"` (default): fail if DataFrame schema doesn't match table
 - `"merge"`: auto-add new columns from the DataFrame to the table
 
-## Data File Compaction
+## Data file compaction
 
-After many small writes, compact data files:
+See the **Compaction** subsection under [Snapshot Management](#compaction) above for the full set: `rewrite_data_files_ducklake`, `merge_adjacent_files_ducklake`, `cleanup_old_files_ducklake`, and `delete_orphaned_files_ducklake`. Quickstart:
 
 ```python
 from ducklake_polars import rewrite_data_files_ducklake
 
+# Reads all data files, applies pending position-delete files,
+# and writes consolidated Parquet files atomically.
 new_snap_id = rewrite_data_files_ducklake("catalog.ducklake", "events")
 ```
-
-This reads all data files, applies pending position-delete files, and writes a single new Parquet file.

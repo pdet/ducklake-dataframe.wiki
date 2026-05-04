@@ -1,6 +1,8 @@
 # PySpark Integration
 
-The `ducklake_pyspark` module provides a complete PySpark interface to DuckLake catalogs — read, write, DDL, CDC, maintenance, and catalog inspection. All 35 public functions are documented below.
+> 📖 **Canonical reference: the `ducklake_pyspark` section of [`docs/api.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/api.md#ducklake_pyspark) and the per-wrapper gap matrix in [[Compatibility]] / [`docs/compatibility.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/compatibility.md).** This page is a longer-form walkthrough — when signatures diverge between this page and the canonical docs, trust the docs.
+
+The `ducklake_pyspark` module provides a PySpark interface to DuckLake catalogs — read, write, DDL, CDC, maintenance, and catalog inspection. The wrapper exposes ~39 public symbols, but is a **subset** of the Polars / Pandas wrappers — see [[Compatibility]] for what's missing (notably no `DuckLakeCatalog` class, no `DuckLakeStreamWriter`, no `merge_adjacent_files_ducklake` / `cleanup_old_files_ducklake` / `delete_orphaned_files_ducklake`, no macros, no `set_ducklake_option`).
 
 ## Installation
 
@@ -63,7 +65,7 @@ from ducklake_pyspark import delete_ducklake, update_ducklake, merge_ducklake
 # Delete (predicate is a SQL string)
 deleted = delete_ducklake("catalog.ducklake", "users", "id > 10")
 
-# Update
+# Update — predicate is a SQL string, passed as predicate_sql=
 updated = update_ducklake(
     "catalog.ducklake", "users",
     updates={"region": "APAC"},
@@ -290,68 +292,22 @@ except TransactionConflictError as e:
 
 | Feature | Polars | Pandas | PySpark |
 |---------|--------|--------|---------|
-| Lazy scan | `scan_ducklake()` → LazyFrame | — | — |
+| Lazy scan | `scan_ducklake()` → LazyFrame | — (eager only) | Spark DataFrames are inherently lazy |
 | Eager read | `read_ducklake()` → DataFrame | `read_ducklake()` → pd.DataFrame | `read_ducklake(spark, ...)` → DataFrame |
-| CDC | `read_ducklake_changes()` | `read_ducklake_changes()` | `read_ducklake_changes(spark, ...)` |
-| Delete predicate | `pl.Expr` | callable | SQL string |
-| Table schema | `pl.Schema` | `dict[str, str]` | `StructType` |
-| Add column type | `pl.DataType` | DuckDB string | PySpark DataType or DuckDB string |
-| Add files | `add_files_ducklake()` | — | `add_files_ducklake()` |
-| Compaction | `rewrite_data_files_ducklake()` | `rewrite_data_files_ducklake()` | `rewrite_data_files_ducklake()` |
-| Streaming | `DuckLakeStreamWriter` | — | — |
+| CDC | `read_ducklake_changes()` (`start_version` / `end_version`) | `read_ducklake_changes()` (`start_version` / `end_version`) | `read_ducklake_changes(spark, ...)` (`start_snapshot` / `end_snapshot`) |
+| Delete / update predicate | `pl.Expr` | callable / `True` / `False` | SQL string (`predicate_sql=`) |
+| Table schema | `pl.Schema` / `dict[str, pl.DataType]` | `dict[str, str]` (DuckDB type strings) | `StructType` |
+| Add column type | `pl.DataType` | DuckDB type string | PySpark DataType or DuckDB type string |
+| Add files | ✅ `add_files_ducklake()` | ✅ `add_files_ducklake()` | ✅ `add_files_ducklake()` |
+| Compaction | ✅ `rewrite_data_files_ducklake`, `merge_adjacent_files_ducklake`, `cleanup_old_files_ducklake`, `delete_orphaned_files_ducklake` | ✅ same as Polars | ⚠️ only `rewrite_data_files_ducklake` |
+| Streaming | ✅ `DuckLakeStreamWriter` | ✅ `DuckLakeStreamWriter` | ❌ |
+| `DuckLakeCatalog` class | ✅ | ✅ | ❌ — use top-level helpers (`list_schemas`, `list_tables`, `list_views`, `list_snapshots`, `snapshot_changes`, `catalog_info`, `get_view`, `table_info`) |
+| Macros / `set_ducklake_option` | ✅ | ✅ | ❌ |
 
-## Complete Function List (35)
+## Function index
 
-### Read (2)
-1. `read_ducklake` — Read table into PySpark DataFrame
-2. `read_ducklake_changes` — CDC between snapshots
+For the complete list of `ducklake_pyspark` symbols and their per-parameter signatures, see:
 
-### Write (5)
-3. `write_ducklake` — Write DataFrame to table
-4. `create_ducklake_table` — Create empty table with schema
-5. `delete_ducklake` — Delete matching rows
-6. `update_ducklake` — Update matching rows
-7. `merge_ducklake` — Upsert (merge) into table
-
-### Create (2)
-8. `create_table_as_ducklake` — CTAS in single snapshot
-9. `add_files_ducklake` — Register existing Parquet files
-
-### DDL (13)
-10. `alter_ducklake_add_column` — Add column
-11. `alter_ducklake_drop_column` — Drop column
-12. `alter_ducklake_rename_column` — Rename column
-13. `alter_ducklake_set_type` — Change column type
-14. `alter_ducklake_set_partitioned_by` — Set partitioning
-15. `alter_ducklake_set_sort_keys` — Set sort keys
-16. `alter_ducklake_reset_sort_keys` — Remove sort keys
-17. `drop_ducklake_table` — Drop table
-18. `create_ducklake_schema` — Create schema
-19. `drop_ducklake_schema` — Drop schema
-20. `rename_ducklake_table` — Rename table
-21. `create_ducklake_view` — Create view
-22. `drop_ducklake_view` — Drop view
-
-### Tags (4)
-23. `set_ducklake_table_tag` — Set table tag
-24. `set_ducklake_column_tag` — Set column tag
-25. `delete_ducklake_table_tag` — Remove table tag
-26. `delete_ducklake_column_tag` — Remove column tag
-
-### Maintenance (3)
-27. `expire_snapshots` — Expire old snapshots
-28. `vacuum_ducklake` — Delete orphaned files
-29. `rewrite_data_files_ducklake` — Compact data files
-
-### Catalog (7)
-30. `list_schemas` — List all schemas
-31. `list_tables` — List tables in schema
-32. `list_views` — List views in schema
-33. `list_snapshots` — List recent snapshots
-34. `snapshot_changes` — Get changes for snapshot
-35. `catalog_info` — Catalog summary
-
-### Other
-- `TransactionConflictError` — Exception for OCC conflicts
-- `get_view` — Get view definition
-- `table_info` — Get column info for table
+- [`docs/api.md` → `ducklake_pyspark`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/api.md#ducklake_pyspark) — full reference
+- [[Compatibility]] / [`docs/compatibility.md`](https://github.com/pdet/ducklake-dataframe/blob/main/docs/compatibility.md) — what's available in PySpark vs Polars/Pandas vs DuckDB-DuckLake
+- [[API Reference]] — quick cross-wrapper function index
